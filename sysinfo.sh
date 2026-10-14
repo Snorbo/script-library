@@ -506,12 +506,16 @@ read_fs_record() {
     # 挂载点落到下一行, 于是匹配不到任何东西(整行空白)。
     # 现在直接 `df -P -h <路径>`: 由 df 自己解析该路径所在的文件系统, 因此对
     # btrfs 子卷、overlayfs(容器)、LVM、bind mount 都成立, 且 -P 保证不折行。
+    # (缺陷 d2, 会导致整行显示成 `Used/Size (Use%)`) 表头行的第 5 字段正好是
+    # `Use%`, 也满足 `$5 ~ /%$/`, 所以必须用 NR > 1 跳过表头; 否则 awk 命中表头后
+    # 立刻 exit, 输出的是表头字段名而不是真实占用 —— AWS Lightsail 这类设备名较长的
+    # 机器上稳定复现。加上 -P 后数据行固定为: 设备 容量 已用 可用 百分比 挂载点。
     # 结果写入全局变量: FS_USAGE / FS_MOUNT / FS_DEVICE, 失败返回 1。
     FS_USAGE=''
     FS_MOUNT=''
     FS_DEVICE=''
     local line='' rest=''
-    line=$(df -P -h "$1" 2>/dev/null | awk '$5 ~ /%$/ {
+    line=$(df -P -h "$1" 2>/dev/null | awk 'NR > 1 && $5 ~ /%$/ {
         mount = $6
         for (i = 7; i <= NF; i++) {
             mount = mount " " $i
