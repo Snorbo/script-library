@@ -1,12 +1,13 @@
 #!/bin/bash
 # ============================================================
 # 综合维护菜单
+# 单文件发布版由 bash build.sh 生成；请修改 src/ 或 vendor/ 中的源码。
 # 目标平台：Debian 12/13、Ubuntu 22.04/24.04（apt 系）
 # 用法：
 #   sudo ./menu.sh
 #   sudo bash <(curl -fsSL https://raw.githubusercontent.com/Snorbo/script-library/refs/heads/main/menu.sh)
 # 结构：
-#   通用工具 → 菜单与选项 optionN → 内联模块 inline_* → 主循环
+#   通用工具 → 菜单与处理函数 → 内联模块 inline_* → 主循环
 # ============================================================
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
@@ -26,11 +27,6 @@ VERSION='v1.12.1'
 
 # 远端脚本基地址（z 快捷命令）
 RAW_BASE='https://raw.githubusercontent.com/Snorbo/script-library/refs/heads/main'
-
-if [ "${EUID:-$(id -u)}" -ne 0 ]; then
-    echo -e "${YELLOW}警告：建议以 root 用户运行菜单（sudo ./menu.sh），否则多数操作会因权限不足而失败。${NC}"
-    echo -e "        各功能在执行前也会校验 root，非 root 会在那里退出。\n"
-fi
 
 # ---------------- 通用工具 ----------------
 pause() {
@@ -143,9 +139,8 @@ EOF
     chmod 755 "$Z_TARGET"
 }
 
-# 14. 安装快捷命令 z（写入 /usr/local/bin/z）
+# 安装快捷命令 z（写入 /usr/local/bin/z）
 install_z_shortcut() {
-    echo -e "${YELLOW}安装快捷命令 z ...${NC}"
     if [ -n "$SCRIPT_PATH" ]; then
         local self_abs
         self_abs="$(cd "$(dirname -- "$SCRIPT_PATH")" && pwd)/$(basename -- "$SCRIPT_PATH")"
@@ -162,23 +157,63 @@ EOF
         echo -e "${GREEN}现在可以直接输入 z 启动这个菜单${NC}"
     else
         echo -e "${RED}安装失败，请检查 $Z_TARGET 的写入权限。${NC}"
+        return 1
     fi
-    pause
 }
 
-# 15. 解除快捷命令 z
+# 解除快捷命令 z
 remove_z_shortcut() {
-    rm -f "$Z_TARGET"
+    local rc=0
+    rm -f "$Z_TARGET" || rc=$?
     unalias z 2>/dev/null || true
     # 只处理在行的 alias z，两种写法都覆盖
     sed -i -E '/^[[:space:]]*alias[[:space:]]+z=/d' "$HOME/.bashrc" 2>/dev/null || true
     sed -i -E '/^[[:space:]]*alias[[:space:]]+z=/d' "$HOME/.zshrc" 2>/dev/null || true
     hash -r 2>/dev/null || true
     echo -e "${GREEN}已解绑快捷命令 z（已删除 $Z_TARGET 及 ~/.bashrc、~/.zshrc 中的 alias z）${NC}"
-    pause
+    return "$rc"
 }
 
 # ---------------- 菜单 ----------------
+# 编号 | 分组 | 标题 | 类型 | 处理函数 | 可选开场白（省略用“执行：标题...”，- 表示不输出）
+# action 单项操作，interactive 交互脚本，submenu 二级菜单；三者都保留原始标准输入。
+readonly -a MENU_ITEMS=(
+    '1|配置SSH|修改 SSH 连接端口|action|inline_ssh_port'
+    '2|配置SSH|启用 SSH 密钥连接|submenu|inline_ssh_key'
+    '3|检测脚本与相关配置|禁用 IPQS（写入 hosts）|action|disable_ipqs|执行：禁用 IPQS（修改 /etc/hosts）...'
+    '4|检测脚本与相关配置|空出 53 端口|action|free_dns_port'
+    '5|检测脚本与相关配置|调用 IP 质量检测脚本|interactive|check_ip_quality|-'
+    '6|检测脚本与相关配置|查看 ippure 评分|action|show_ippure_score|-'
+    '7|检测脚本与相关配置|调用 NodeQuality 检测脚本|interactive|run_nodequality|执行：NodeQuality 检测...'
+    '8|安装应用|安装 nexttrace|interactive|install_nexttrace'
+    '9|安装应用|安装 3x-ui 面板|interactive|install_3x_ui|执行：安装 3x-ui 面板（官方安装脚本，最新版）...'
+    '10|系统相关|配置系统更新|action|update_system|执行：系统更新...'
+    '11|系统相关|查看系统信息|action|inline_sys_info'
+    '12|系统相关|系统清理|action|clean_system'
+    '13|系统相关|设置虚拟内存|submenu|inline_swap'
+    '14|额外选项|安装快捷命令 z（可直接输入 z 启动菜单）|action|install_z_shortcut|安装快捷命令 z ...'
+    '15|额外选项|解除快捷命令 z|action|remove_z_shortcut|-'
+    '16|额外选项|安装基础包|action|install_base_packages|执行：安装基础工具...'
+    '17|额外选项|配置ufw防火墙|submenu|inline_ufw|执行：配置 ufw 防火墙...'
+    '99|额外选项|端口备忘|action|show_port_notes|执行：查看端口备忘...'
+    '0||退出脚本|exit|'
+)
+
+# 从退出项 0 开始合并连续编号，末尾的空值负责输出最后一个区间。
+menu_choice_hint() {
+    local id first=0 last=0 sep=''
+    for id in "${MENU_ITEMS[@]%%|*}" ''; do
+        [[ "$id" == 0 ]] && continue
+        if [[ -z "$id" ]] || (( id != last + 1 )); then
+            printf '%s%s' "$sep" "$first"
+            if (( first != last )); then printf -- '-%s' "$last"; fi
+            sep=' 或 '
+            first="$id"
+        fi
+        last="$id"
+    done
+}
+
 print_logo() {
     if command -v figlet >/dev/null 2>&1; then
         figlet -f standard "SNORBO"
@@ -204,72 +239,63 @@ print_banner() {
 }
 
 show_menu() {
+    local item menu_id menu_group menu_title menu_previous_group=''
     clear
     print_banner
-    cat <<'MENU'
-------配置SSH
-1. 修改 SSH 连接端口
-2. 启用 SSH 密钥连接
-------检测脚本与相关配置
-3. 禁用 IPQS（写入 hosts）
-4. 空出 53 端口
-5. 调用 IP 质量检测脚本
-6. 查看 ippure 评分
-7. 调用 NodeQuality 检测脚本
-------安装应用
-8. 安装 nexttrace
-9. 安装 3x-ui 面板
-------系统相关
-10. 配置系统更新
-11. 查看系统信息
-12. 系统清理
-13. 设置虚拟内存
-------额外选项
-14. 安装快捷命令 z（可直接输入 z 启动菜单）
-15. 解除快捷命令 z
-16. 安装基础包
-17. 配置ufw防火墙
-99. 端口备忘
-0. 退出脚本
-MENU
+    for item in "${MENU_ITEMS[@]}"; do
+        IFS='|' read -r menu_id menu_group menu_title _ <<< "$item"
+        if [[ -n "$menu_group" && "$menu_group" != "$menu_previous_group" ]]; then
+            printf '%s\n' "------${menu_group}"
+        fi
+        menu_previous_group="$menu_group"
+        printf '%s. %s\n' "$menu_id" "$menu_title"
+    done
     echo -e "${BLUE}========================================${NC}"
-    # 增删选项时同步修改下面的编号范围
-    echo -n "请输入选项 [0-17 或 99]: "
+    printf '请输入选项 [%s]: ' "$1"
 }
 
-# 进入功能：清屏后只重画横幅，功能输出紧接在横幅下方
+# 统一等待一次再回主菜单；操作中的确认、安装器输入、子菜单内暂停仍由各功能负责。
 run_option() {
+    local menu_handler="$1" menu_intro="$2" menu_rc
     clear
     print_banner
-    "$@"
-}
-
-# 1. 修改 SSH 端口
-option1() {
-    echo -e "${YELLOW}执行：修改 SSH 连接端口...${NC}"
-    inline_ssh_port
+    if [[ "$menu_intro" != '-' ]]; then
+        printf '%b%s%b\n' "$YELLOW" "$menu_intro" "$NC"
+    fi
+    "$menu_handler"
+    menu_rc=$?
     pause
+    return "$menu_rc"
 }
 
-# 2. 启用 SSH 密钥
-option2() {
-    echo -e "${YELLOW}执行：启用 SSH 密钥连接...${NC}"
-    inline_ssh_key
-    pause
+# 用户输入只与登记的编号做字面比较，不当作命令或数组下标。
+run_menu_choice() {
+    local menu_item menu_title menu_type menu_handler menu_intro
+    for menu_item in "${MENU_ITEMS[@]}"; do
+        [[ "$1" == "${menu_item%%|*}" ]] || continue
+        IFS='|' read -r _ _ menu_title menu_type menu_handler menu_intro <<< "$menu_item"
+        case "$menu_type" in
+            exit) echo -e "${GREEN}${menu_title}。${NC}"; exit 0 ;;
+            action|interactive|submenu)
+                run_option "$menu_handler" "${menu_intro:-执行：${menu_title}...}"
+                return ;;
+            *) fail "未知菜单类型：$menu_type"; return 1 ;;
+        esac
+    done
+    echo -e "${RED}无效选项，请重新输入。${NC}"
+    sleep 1
+    return 0
 }
 
-# 3. 禁用 IPQS
-option3() {
-    echo -e "${YELLOW}执行：禁用 IPQS（修改 /etc/hosts）...${NC}"
+# 禁用 IPQS
+disable_ipqs() {
     if [ "$(id -u)" -ne 0 ]; then
         echo -e "${RED}需要 root 权限（请用 sudo 运行）。${NC}"
-        pause
         return 1
     fi
     local hosts='/etc/hosts'
     if [ ! -w "$hosts" ]; then
         echo -e "${RED}无法写入 $hosts（请以 root 运行）。${NC}"
-        pause
         return 1
     fi
 
@@ -279,7 +305,6 @@ option3() {
     if ! grep -q 'ipqualityscore\.com' "$hosts"; then
         if ! cp -a "$hosts" "${hosts}.bak.${stamp}" 2>/dev/null; then
             echo -e "${RED}备份 ${hosts} 失败，已中止以防误改。${NC}"
-            pause
             return 1
         fi
     fi
@@ -298,7 +323,6 @@ HOSTS
 
     if ! grep -qx '127\.0\.0\.1 api\.ipqualityscore\.com' "$hosts"; then
         echo -e "${RED}写入失败，请检查 /etc/hosts 状态。${NC}"
-        pause
         return 1
     fi
 
@@ -314,18 +338,14 @@ HOSTS
 
     echo -e "${GREEN}完成：已写入 3 条 ipqualityscore.com 记录（指向 127.0.0.1）。${NC}"
     echo -e "${YELLOW}注意：这会影响任何依赖该域名解析的程序（含本机的 IP 质量检测）。${NC}"
-    pause
 }
 
-# 4. 空出 53 端口
-option4() {
+# 空出 53 端口
+free_dns_port() {
     # 目的：释放 TCP/UDP 53，供自建 DNS 使用（AdGuard Home、dnsmasq 等）
     # 兼容：Ubuntu 默认的 systemd-resolved，Debian 常见的 dnsmasq/bind9/unbound
-    echo -e "${YELLOW}执行：空出 53 端口...${NC}"
-
     if [ "$(id -u)" -ne 0 ]; then
         echo -e "${RED}需要 root 权限（请用 sudo 运行）。${NC}"
-        pause
         return 1
     fi
 
@@ -333,7 +353,6 @@ option4() {
     holders="$(ss -lntup 2>/dev/null | grep -E ':53[[:space:]]' || true)"
     if [ -z "$holders" ]; then
         echo -e "${GREEN}53 端口当前空闲，无需处理。${NC}"
-        pause
         return 0
     fi
     echo -e "${YELLOW}当前占用 53 端口的监听：${NC}"
@@ -363,7 +382,6 @@ EOF
             echo -e "${RED}systemd-resolved 重启失败，正在回滚...${NC}"
             rm -f /etc/systemd/resolved.conf.d/99-menu-nostub.conf
             systemctl restart systemd-resolved >/dev/null 2>&1 || true
-            pause
             return 1
         fi
         # stub 关闭后，让 resolv.conf 指向 resolved 的真实上游结果
@@ -388,19 +406,16 @@ EOF
         if [ -z "$unit" ]; then
             echo -e "${RED}未识别到可自动处理的 DNS 服务（未装 systemd-resolved，也没有已知 DNS 服务在运行）。${NC}"
             echo -e "${YELLOW}请按上面的监听信息手动停止占用 53 的进程后重试。${NC}"
-            pause
             return 1
         fi
 
         echo -e "${YELLOW}检测到 ${unit} 正在占用 53 端口。${NC}"
         if ! confirm "停止并禁用 ${unit}"; then
             echo '已取消。'
-            pause
             return 0
         fi
         if ! systemctl disable --now "$unit"; then
             echo -e "${RED}停止 ${unit} 失败，请手动处理：systemctl disable --now ${unit}${NC}"
-            pause
             return 1
         fi
         # 停掉本地 DNS 后，resolv.conf 要指回上游，否则域名解析会中断
@@ -420,12 +435,10 @@ EOF
     echo
     if ss -lntup 2>/dev/null | grep -qE ':53[[:space:]]'; then
         echo -e "${RED}53 端口仍被占用，请检查：ss -lntup | grep :53${NC}"
-        pause
         return 1
     fi
     echo -e "${GREEN}完成：53 端口已空出，可分配给自建 DNS。${NC}"
     echo -e "${YELLOW}若之后域名解析异常，请检查 /etc/resolv.conf 是否指向可用上游。${NC}"
-    pause
 }
 
 # ---------- IPPure 响应解析（jq 过滤器）----------
@@ -457,21 +470,19 @@ select(.ip | contains(":") | not) |
 JQ
 }
 
-# 5. IP 质量检测（IPQuality：https://github.com/xykt/IPQuality）
+# IP 质量检测（IPQuality：https://github.com/xykt/IPQuality）
 # -f 让报告显示完整 IP
-option5() {
+check_ip_quality() {
     inline_ipquality -f
-    pause
 }
 
-# 6. 查看 ippure 评分（my.ippure.com，仅 IPv4）
-option6() {
+# 查看 ippure 评分（my.ippure.com，仅 IPv4）
+show_ippure_score() {
     if ! need_cmd curl; then
         echo -e "${RED}缺少 curl，无法查询。请先执行选项 16 安装基础包。${NC}"
-        pause
         return 1
     fi
-    ensure_jq || { pause; return 1; }
+    ensure_jq || return 1
 
     local json out
     json="$(curl -q -fsSL --proto '=https' --proto-redir '=https' \
@@ -479,7 +490,6 @@ option6() {
         -4 'https://my.ippure.com/v1/info' 2>/dev/null)"
     if [ -z "$json" ]; then
         echo -e "${RED}查询失败，请检查网络连通性。${NC}"
-        pause
         return 1
     fi
     out="$(printf '%s' "$json" | jq -r "$(ippure_reader)" 2>/dev/null)"
@@ -487,30 +497,32 @@ option6() {
         printf '%s\n' "$out"
     else
         echo -e "${RED}未获取到本机 IPv4 出口信息（可能没有 IPv4 地址或走了代理）。${NC}"
+        return 1
     fi
-    pause
 }
 
-# 7. NodeQuality 检测
-option7() {
-    echo -e "${YELLOW}执行：NodeQuality 检测...${NC}"
+# NodeQuality 检测
+run_nodequality() {
+    local rc
     if run_remote 'https://run.NodeQuality.com'; then
         echo -e "${GREEN}完成。${NC}"
     else
+        rc=$?
         echo -e "${RED}检测脚本执行失败。${NC}"
+        return "$rc"
     fi
-    pause
 }
 
-# 8. 安装 nexttrace
-option8() {
-    echo -e "${YELLOW}执行：安装 nexttrace...${NC}"
+# 安装 nexttrace
+install_nexttrace() {
+    local rc
     if run_remote 'https://nxtrace.org/nt'; then
         echo -e "${GREEN}完成。${NC}"
     else
+        rc=$?
         echo -e "${RED}安装脚本执行失败，若因官方地址不可达可尝试：bash <(curl -fsSL https://raw.githubusercontent.com/nxtrace/NTrace-core/main/install.sh)${NC}"
+        return "$rc"
     fi
-    pause
 }
 
 # ---------- 3x-ui 去广告与 Xray 内核更新辅助 ----------
@@ -700,25 +712,23 @@ PY
     echo -e "${GREEN}Xray 已更新到 ${tag}。${NC}"
 )
 
-# 9. 安装 3x-ui 面板（官方安装脚本 + 去广告 + 最新 Xray 内核）
-option9() {
-    echo -e "${YELLOW}执行：安装 3x-ui 面板（官方安装脚本，最新版）...${NC}"
+# 安装 3x-ui 面板（官方安装脚本 + 去广告 + 最新 Xray 内核）
+install_3x_ui() {
+    local rc=0
     if [ "$(id -u)" -ne 0 ]; then
         echo -e "${RED}需要 root 权限（请用 sudo 运行）。${NC}"
-        pause
         return 1
     fi
     # 官方安装脚本交互式完成面板安装（数据库/端口/SSL 等选项由脚本自行询问）
-    if ! run_remote 'https://raw.githubusercontent.com/MHSanaei/3x-ui/master/install.sh'; then
+    run_remote 'https://raw.githubusercontent.com/MHSanaei/3x-ui/master/install.sh' || rc=$?
+    if (( rc != 0 )); then
         echo -e "${RED}官方安装脚本执行失败或已中止。${NC}"
-        pause
-        return 1
+        return "$rc"
     fi
 
     local root="${XUI_MAIN_FOLDER:-/usr/local/x-ui}"
     if [ ! -x "$root/x-ui" ]; then
         echo -e "${RED}未找到 ${root}/x-ui，无法继续去广告和更新内核。${NC}"
-        pause
         return 1
     fi
     echo -e "${BLUE}→ 停止 x-ui 服务...${NC}"
@@ -741,7 +751,6 @@ option9() {
     echo -e "${BLUE}→ 启动 x-ui 服务...${NC}"
     if ! systemctl start x-ui 2>/dev/null && ! systemctl restart x-ui 2>/dev/null; then
         echo -e "${RED}x-ui 启动失败，请检查：journalctl -u x-ui -n 50 --no-pager${NC}"
-        pause
         return 1
     fi
     sleep 2
@@ -749,6 +758,7 @@ option9() {
         echo -e "${GREEN}x-ui 已启动。${NC}"
     else
         echo -e "${RED}x-ui 未处于运行状态，请检查：journalctl -u x-ui -n 50 --no-pager${NC}"
+        rc=1
     fi
     local xray_bin
     xray_bin="$(xray_arch_info xray-linux)" || xray_bin=''
@@ -756,7 +766,7 @@ option9() {
     if [ -n "$xray_bin" ] && [ -x "$root/bin/$xray_bin" ]; then
         echo -e "${YELLOW}Xray 版本：$("$root/bin/$xray_bin" -version 2>/dev/null | head -n1 || echo 未知)${NC}"
     fi
-    pause
+    return "$rc"
 }
 
 # ---------- 系统更新辅助（Debian / Ubuntu）----------
@@ -854,110 +864,106 @@ check_apt_suites() {
         END {exit (!seen || bad)}'
 }
 
-# 10. 配置系统更新
-option10() {
-    echo -e "${YELLOW}执行：系统更新...${NC}"
-    if ! require_apt_os; then pause; return 1; fi
-    local c work p
+# 配置系统更新：临时目录只在这里创建和清理，取消和失败共用退出路径。
+update_system() {
+    require_apt_os || return 1
+    local c work rc
     for c in apt-cache tee cmp; do
-        need_cmd "$c" || { echo -e "${RED}缺少命令 ${c}，请先执行选项 16 安装基础包。${NC}"; pause; return 1; }
+        need_cmd "$c" || { echo -e "${RED}缺少命令 ${c}，请先执行选项 16 安装基础包。${NC}"; return 1; }
     done
+    work="$(mktemp -d)" || { echo -e "${RED}无法创建临时目录。${NC}"; return 1; }
+    run_system_update "$work"
+    rc=$?
+    rm -rf -- "$work"
+    return "$rc"
+}
+
+run_system_update() {
+    local work="$1" p
     local -a args=(--no-remove --with-new-pkgs upgrade)
-    work="$(mktemp -d)" || { echo -e "${RED}无法创建临时目录。${NC}"; pause; return 1; }
-    if ! check_system_before_update; then rm -rf -- "$work"; pause; return 1; fi
+    check_system_before_update || return 1
     echo -e "${YELLOW}提示：仅更新当前发行版，允许新增依赖，禁止移除软件包。请确认已有主机快照及控制台。${NC}"
     if ! confirm '刷新 APT 索引并模拟升级'; then
-        echo '已取消。'; rm -rf -- "$work"; pause; return 0
+        echo '已取消。'; return 0
     fi
     if ! apt-get -o APT::Update::Error-Mode=any update; then
         echo -e "${RED}索引未完全刷新，停止升级。${NC}"
-        rm -rf -- "$work"; pause; return 1
+        return 1
     fi
     if ! check_apt_suites; then
         echo -e "${RED}官方源代号与系统不一致或无法确认。${NC}"
-        rm -rf -- "$work"; pause; return 1
+        return 1
     fi
     if ! apt-get -s "${args[@]}" | tee "$work/plan"; then
         echo -e "${RED}模拟升级失败，停止升级。${NC}"
-        rm -rf -- "$work"; pause; return 1
+        return 1
     fi
     if grep -Eq '^(Remv|Purg) ' "$work/plan"; then
         echo -e "${RED}拒绝执行含删除操作的计划。${NC}"
-        rm -rf -- "$work"; pause; return 1
+        return 1
     fi
     if ! grep -Eq '^(Inst|Conf) ' "$work/plan"; then
         echo -e "${GREEN}本次没有可执行的升级，可能有保留包。${NC}"
-        rm -rf -- "$work"; pause; return 0
+        return 0
     fi
     if ! confirm '服务可能重启。确认按预览执行升级'; then
-        echo '已取消。'; rm -rf -- "$work"; pause; return 0
+        echo '已取消。'; return 0
     fi
 
     local bak_dir="/var/backups/menu-update-$(date +%Y%m%d-%H%M%S)"
     mkdir -p "$bak_dir" 2>/dev/null || {
         echo -e "${RED}无法创建备份目录：${bak_dir}${NC}"
-        rm -rf -- "$work"; pause; return 1
+        return 1
     }
     for p in /etc/apt /etc/fstab /etc/default/grub /boot/grub/grub.cfg /etc/ssh/sshd_config /etc/ssh/sshd_config.d; do
         if [ -e "$p" ]; then
             cp -a --parents -- "$p" "$bak_dir/" || {
                 echo -e "${RED}备份失败：${p}${NC}"
-                rm -rf -- "$work"; pause; return 1
+                return 1
             }
         fi
     done
     if ! apt-get -s "${args[@]}" | cmp -s "$work/plan" -; then
         echo -e "${RED}模拟失败或计划发生变化，请重新预览。${NC}"
-        rm -rf -- "$work"; pause; return 1
+        return 1
     fi
     if ! DEBIAN_FRONTEND=noninteractive apt-get "${args[@]}" -y; then
         echo -e "${RED}升级中断，可能已部分安装。请先核实包状态，勿重启。${NC}"
         check_system_before_update || true
-        rm -rf -- "$work"; pause; return 1
+        return 1
     fi
     if check_system_before_update; then
         echo -e "${GREEN}系统更新完成，配置备份位于 ${bak_dir}${NC}"
     else
         echo -e "${RED}★ 升级后引导检查未通过，请勿重启，先人工核对。${NC}"
+        return 1
     fi
-    rm -rf -- "$work"
-    pause
 }
 
-# 11. 查看系统信息
-option11() {
-    echo -e "${YELLOW}执行：查看系统信息...${NC}"
-    inline_sys_info
-    pause
-}
-
-# 12. 系统清理
-option12() {
-    echo -e "${YELLOW}执行：系统清理...${NC}"
-    if ! require_apt_os; then pause; return 1; fi
+# 系统清理
+clean_system() {
+    require_apt_os || return 1
     local action days
     echo '1 过期 APT 缓存  2 全部 APT 缓存'
     echo '3 旧归档日志     0 返回'
     if ! read -r -p '选择：' action; then
         echo
-        pause
         return 1
     fi
     case "$action" in
         1|2)
             du -sh /var/cache/apt/archives 2>/dev/null || echo '（没有 APT 缓存目录）'
             if [ "$action" = '1' ]; then
-                if ! confirm '仅清理不可再下载的包缓存'; then echo '已取消。'; pause; return 0; fi
+                if ! confirm '仅清理不可再下载的包缓存'; then echo '已取消。'; return 0; fi
                 apt-get autoclean
             else
-                if ! confirm '清空已下载的 APT 包缓存'; then echo '已取消。'; pause; return 0; fi
+                if ! confirm '清空已下载的 APT 包缓存'; then echo '已取消。'; return 0; fi
                 apt-get clean
             fi
             ;;
         3)
             if ! need_cmd journalctl; then
                 echo -e "${RED}缺少 journalctl（systemd 未安装？），无法清理日志。${NC}"
-                pause
                 return 1
             fi
             journalctl --disk-usage || true
@@ -965,63 +971,40 @@ option12() {
             days="${days:-30}"
             if [[ ! "$days" =~ ^[1-9][0-9]{0,3}$ ]]; then
                 echo -e "${RED}天数须为 1–9999。${NC}"
-                pause
                 return 1
             fi
-            if ! confirm "删除超过 ${days} 天的归档 journal 日志"; then echo '已取消。'; pause; return 0; fi
+            if ! confirm "删除超过 ${days} 天的归档 journal 日志"; then echo '已取消。'; return 0; fi
             journalctl --vacuum-time="${days}d"
             ;;
         0|'')
-            pause
             return 0
             ;;
         *)
             echo -e "${RED}无效选项。${NC}"
-            pause
             return 1
             ;;
     esac
-    pause
 }
 
-# 13. 设置虚拟内存
-option13() {
-    echo -e "${YELLOW}执行：设置虚拟内存...${NC}"
-    inline_swap
-    pause
-}
-
-# 16. 安装基础包
-option16() {
-    echo -e "${YELLOW}执行：安装基础工具...${NC}"
+# 安装基础包
+install_base_packages() {
     if ! command -v apt-get >/dev/null 2>&1; then
         echo -e "${RED}此选项仅支持 Debian/Ubuntu（需要 apt-get）。${NC}"
-        pause
         return 1
     fi
-    apt-get update || { echo -e "${RED}apt update 失败。${NC}"; pause; return 1; }
+    apt-get update || { echo -e "${RED}apt update 失败。${NC}"; return 1; }
     if DEBIAN_FRONTEND=noninteractive apt-get install -y \
         curl wget sudo socat htop unzip tar xz-utils tmux vim nano git jq ca-certificates lsof psmisc \
         python3 python3-bcrypt openssl iproute2 dnsutils bc netcat-openbsd procps util-linux file diffutils; then
         echo -e "${GREEN}基础工具安装完成（含 jq、lsof、psmisc/fuser）。${NC}"
     else
         echo -e "${RED}部分软件包安装失败，请查看上方输出。${NC}"
-        pause
         return 1
     fi
-    pause
 }
 
-# 17. 配置 ufw 防火墙
-option17() {
-    echo -e "${YELLOW}执行：配置 ufw 防火墙...${NC}"
-    inline_ufw
-    pause
-}
-
-# 99. 端口备忘
-option99() {
-    echo -e "${YELLOW}执行：查看端口备忘...${NC}"
+# 端口备忘
+show_port_notes() {
     echo "53：DNS"
     echo
     echo "80：nginx"
@@ -1038,7 +1021,6 @@ option99() {
     echo
     echo -e "${YELLOW}注：1551/1554 为惯用值，3x-ui 安装后实际端口以面板显示为准；"
     echo -e "    套用 nginx 反代时请填入实际端口。${NC}"
-    pause
 }
 
 # ============================================================
@@ -6790,35 +6772,26 @@ fi
 )
 
 # ---------------- 主循环 ----------------
-while true; do
-    show_menu
-    # stdin 结束（管道/cron/EOF）时直接退出，避免 read 失败造成死循环
-    if ! read -r choice; then
-        echo
-        echo -e "${YELLOW}标准输入已结束，退出脚本。${NC}"
-        exit 0
+main() {
+    local choice hint
+    if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+        echo -e "${YELLOW}警告：建议以 root 用户运行菜单（sudo ./menu.sh），否则多数操作会因权限不足而失败。${NC}"
+        echo -e "        各功能在执行前也会校验 root，非 root 会在那里退出。\n"
     fi
-    [ -z "$choice" ] && continue   # 空输入（直接回车）：重绘菜单
-    case "$choice" in
-        1) run_option option1 ;;
-        2) run_option option2 ;;
-        3) run_option option3 ;;
-        4) run_option option4 ;;
-        5) run_option option5 ;;
-        6) run_option option6 ;;
-        7) run_option option7 ;;
-        8) run_option option8 ;;
-        9) run_option option9 ;;
-        10) run_option option10 ;;
-        11) run_option option11 ;;
-        12) run_option option12 ;;
-        13) run_option option13 ;;
-        14) run_option install_z_shortcut ;;
-        15) run_option remove_z_shortcut ;;
-        16) run_option option16 ;;
-        17) run_option option17 ;;
-        99) run_option option99 ;;
-        0) echo -e "${GREEN}退出脚本。${NC}"; exit 0 ;;
-        *) echo -e "${RED}无效选项，请重新输入。${NC}"; sleep 1 ;;
-    esac
-done
+    hint="$(menu_choice_hint)"
+    while true; do
+        show_menu "$hint"
+        if ! read -r choice; then
+            echo
+            echo -e "${YELLOW}标准输入已结束，退出脚本。${NC}"
+            return 0
+        fi
+        [[ -z "$choice" ]] && continue
+        run_menu_choice "$choice"
+    done
+}
+
+# 直接启动（含进程替换）才进入主循环，便于离线加载和测试函数。
+if [[ "${BASH_SOURCE[0]:-$0}" == "$0" ]]; then
+    main
+fi
