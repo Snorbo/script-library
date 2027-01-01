@@ -6,7 +6,8 @@
 #   sudo ./menu.sh
 #   sudo bash <(curl -fsSL https://raw.githubusercontent.com/Snorbo/script-library/refs/heads/main/menu.sh)
 # ============================================================
-
+export LANG=C.UTF-8
+export LC_ALL=C.UTF-8
 # 不使用 set -e：菜单类脚本需要容错，失败要提示而不是整体退出。
 set -uo pipefail
 
